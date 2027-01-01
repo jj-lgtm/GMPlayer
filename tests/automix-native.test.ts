@@ -1,0 +1,416 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+import { runInNewContext } from "node:vm";
+import { transformSync } from "esbuild";
+import { identityForSong } from "../src/utils/tauri/audio/identity";
+
+function environment(deferResolution = false) {
+  let now = 0;
+  let timerId = 0;
+  let playing = true;
+  let position = 90;
+  const timers = new Map<number, { at: number; callback: () => void }>();
+  const sent: unknown[] = [];
+  const commits: number[] = [];
+  const resolutions: Array<(value: unknown) => void> = [];
+  const sound = {
+    kind: "backend",
+    getSourceUrl: () => "https://example.test/current.mp3",
+    playing: () => playing,
+    duration: () => 100,
+    get position() {
+      return position;
+    },
+    pause() {
+      playing = false;
+    },
+    play() {
+      playing = true;
+    },
+  };
+  const music = {
+    persistData: {
+      playlists: [
+        { id: 1, name: "A" },
+        { id: 2, name: "B" },
+      ],
+      playSongIndex: 0,
+      playSongMode: "normal",
+      personalFmMode: false,
+    },
+    commitPlaySongIndex(index: number) {
+      commits.push(index);
+      this.persistData.playSongIndex = index;
+    },
+    songLyric: { lrc: [{ time: 0, content: "A" }] } as unknown,
+    resetSongLyricState() {
+      shownLyrics.push(null);
+      this.songLyric = { lrc: [] };
+    },
+    setPlaySongLyric(lyric: unknown) {
+      shownLyrics.push(lyric);
+      this.songLyric = lyric;
+    },
+  } as any;
+  const prefetched: number[] = [];
+  const cachedLyrics = new Map<number, unknown>();
+  const shownLyrics: unknown[] = [];
+  const imports: Record<string, unknown> = {
+    "../../lyrics/fetcher": {
+      lyricFetcher: {
+        prefetch: (id: number) => prefetched.push(id),
+        peek: (id: number) => cachedLyrics.get(id) ?? null,
+      },
+    },
+    "../sound/SoundManager": { SoundManager: { getCurrentSound: () => sound } },
+    "../sound/types": { isBackendSound: (s: any) => s?.kind === "backend" },
+    "../PlayerFunctions": { syncNativeAutoMixCurrentSound: async () => {} },
+    "../../tauri/audio/backendRuntime": { isNativeAudioBackendAvailable: () => true },
+    "../../tauri/audio/identity": { identityForSong },
+    "../../tauri/audio/transport": {
+      getAudioBackendTransport: () => ({
+        send: (msg: unknown) => {
+          sent.push(msg);
+          return { acknowledgedBy: () => true };
+        },
+        connect: async () => {},
+        subscribe: () => () => {},
+      }),
+    },
+    "../native/DeclaredMd5": { declaredMd5For: () => undefined },
+    "../resolveSongUrl": {
+      resolveSongUrl: () =>
+        deferResolution
+          ? new Promise((resolve) => resolutions.push(resolve))
+          : Promise.resolve({ url: "https://example.test/next.mp3", source: "test" }),
+    },
+  };
+  const module = { exports: {} as any };
+  const code = transformSync(
+    readFileSync("src/utils/AudioContext/AutoMix/TransitionStateMachine.ts", "utf8"),
+    {
+      loader: "ts",
+      format: "cjs",
+      define: { "import.meta.env.DEV": "false" },
+    },
+  ).code;
+  runInNewContext(code, {
+    module,
+    exports: module.exports,
+    console,
+    Date: { now: () => now },
+    setTimeout(callback: () => void, delay: number) {
+      const id = ++timerId;
+      timers.set(id, { at: now + delay, callback });
+      return id;
+    },
+    clearTimeout(id: number) {
+      timers.delete(id);
+    },
+    require(id: string) {
+      return imports[id] ?? {};
+    },
+  });
+  const state = new module.exports.TransitionStateMachine(
+    { getProgress: () => 0, cancel() {} },
+    { cleanup() {} },
+    {},
+    {},
+    { cleanup() {} },
+  );
+  state._storesReady = true;
+  state._musicStoreRef = music;
+  state._settingStoreRef = { autoMixEnabled: true };
+  state._state = "waiting";
+  state._nativeAutoMixReady = true;
+  state._nativeNextIndex = 1;
+  const transitionId = state._beginTransition(
+    "native",
+    0,
+    1,
+    "waiting",
+    music.persistData.playlists[0],
+    music.persistData.playlists[1],
+  );
+  return {
+    state,
+    sound,
+    music,
+    sent,
+    commits,
+    transitionId,
+    prefetched,
+    cachedLyrics,
+    shownLyrics,
+    /** Mirrors the store's `autoMixHidesLyrics`. */
+    hidesLyrics() {
+      const hidden = music.autoMixState?.hiddenLyric ?? null;
+      return hidden !== null && hidden === music.songLyric;
+    },
+    resolveNext() {
+      resolutions.shift()?.({ url: "https://example.test/next.mp3", source: "test" });
+    },
+    event(type: string, data: unknown) {
+      state._handleNativeAutoMixEvent({ type, data });
+    },
+    advance(milliseconds: number) {
+      now += milliseconds;
+      if (playing) position += milliseconds / 1000;
+      for (const [id, timer] of timers) {
+        if (timer.at <= now) {
+          timers.delete(id);
+          timer.callback();
+        }
+      }
+    },
+  };
+}
+
+test("deleting the song a transition heads for calls it off, before the commit only", () => {
+  const env = environment();
+  assert.equal(env.state.cancelIfHeadingFor(3), false, "another song: the transition stays");
+  assert.deepEqual(env.sent, []);
+  env.event("automixCrossfadeStarted", { duration: 8, transitionId: env.transitionId });
+  assert.equal(env.state.cancelIfHeadingFor(2), true);
+  assert.deepEqual(
+    env.sent.map((msg: any) => msg.type),
+    ["automixCancel"],
+  );
+  assert.equal(env.state.isHandoffActive(), false);
+
+  // After the commit the store shows the incoming song; deleting it is deleting the playing song.
+  const committed = environment();
+  committed.event("automixCrossfadeStarted", { duration: 8, transitionId: committed.transitionId });
+  committed.event("automixCrossfadeComplete", { currentIndex: 1, transitionId: committed.transitionId });
+  assert.equal(committed.state.cancelIfHeadingFor(2), false);
+  assert.deepEqual(committed.sent, []);
+});
+
+test("a native crossfade survives a long pause and accepts the backend's eventual handoff", () => {
+  const env = environment();
+  env.event("automixCrossfadeStarted", { duration: 8, transitionId: env.transitionId });
+  assert.equal(env.state.pauseCrossfade(), true);
+  env.advance(60_000);
+  assert.equal(
+    env.state.getState(),
+    "crossfading",
+    "wall time must not fail a paused native transition",
+  );
+  assert.deepEqual(env.commits, []);
+  env.state.resumeCrossfade();
+  env.event("automixCrossfadeComplete", { currentIndex: 1, transitionId: env.transitionId });
+  assert.deepEqual(env.commits, [1]);
+  assert.equal(env.state.getState(), "finishing");
+});
+
+test("the native lead-in waits for the backend to report the incoming deck buffered", () => {
+  const env = environment();
+  env.state._updateStoreState();
+  assert.equal(env.music.autoMixState.incomingReady, false);
+  env.event("automixIncomingReady", { transitionId: env.transitionId + 1 });
+  assert.equal(env.music.autoMixState.incomingReady, false, "another transition's deck");
+  env.event("automixIncomingReady", { transitionId: env.transitionId });
+  assert.equal(env.music.autoMixState.incomingReady, true);
+  env.event("automixError", { error: "AutoMix incoming audio missed its scheduled beat" });
+  assert.equal(env.state.getState(), "idle");
+  assert.equal(env.music.autoMixState.incomingReady, true, "idle: no transition left to wait on");
+  assert.equal(env.state._nativeIncomingReady, false);
+});
+
+test("the incoming lyrics are prefetched with the plan and shown at the commit", () => {
+  const env = environment();
+  assert.deepEqual(env.prefetched, [2]);
+  const lyric = { lrc: [{ time: 0, content: "B" }] };
+  env.cachedLyrics.set(2, lyric);
+  env.event("automixCrossfadeStarted", { duration: 8, transitionId: env.transitionId });
+  assert.equal(env.hidesLyrics(), true, "the outgoing lyrics leave once B is audible");
+  assert.deepEqual(env.shownLyrics, [], "hidden, not emptied: the layout keeps its lyrics");
+  env.event("automixCrossfadeComplete", { currentIndex: 1, transitionId: env.transitionId });
+  assert.deepEqual(env.commits, [1]);
+  assert.deepEqual(env.shownLyrics, [lyric]);
+  assert.equal(env.hidesLyrics(), false);
+});
+
+test("lyrics not cached at the commit keep the outgoing ones hidden until the player sets B's", () => {
+  const env = environment();
+  env.event("automixCrossfadeStarted", { duration: 8, transitionId: env.transitionId });
+  env.event("automixCrossfadeComplete", { currentIndex: 1, transitionId: env.transitionId });
+  assert.deepEqual(env.commits, [1]);
+  assert.deepEqual(env.shownLyrics, [], "not emptied: the lyric layout holds");
+  assert.equal(env.hidesLyrics(), true);
+  env.state.cancelCrossfade();
+  assert.equal(env.hidesLyrics(), true, "a cleared transition must not bring A's back under B");
+  const lyric = { lrc: [{ time: 0, content: "B" }] };
+  env.music.setPlaySongLyric(lyric);
+  assert.equal(env.hidesLyrics(), false, "B's lyrics show as soon as they are set");
+});
+
+test("a transition called off after B entered shows the outgoing lyrics again", () => {
+  const env = environment();
+  env.event("automixCrossfadeStarted", { duration: 8, transitionId: env.transitionId });
+  assert.equal(env.hidesLyrics(), true);
+  env.event("automixError", { error: "AutoMix incoming audio missed its scheduled beat" });
+  assert.equal(env.state.getState(), "idle");
+  assert.equal(env.hidesLyrics(), false);
+  assert.deepEqual(env.shownLyrics, [], "they never left the store");
+});
+
+test("a seek interrupts an uncommitted transition but not a committed one", () => {
+  const env = environment();
+  env.event("automixCrossfadeStarted", { duration: 8, transitionId: env.transitionId });
+  env.state.interruptForSeek();
+  assert.equal(env.state.getState(), "idle");
+  assert.ok(env.sent.some((msg: any) => msg.type === "automixCancel"));
+
+  const committed = environment();
+  committed.event("automixCrossfadeStarted", { duration: 8, transitionId: committed.transitionId });
+  committed.event("automixCrossfadeComplete", {
+    currentIndex: 1,
+    transitionId: committed.transitionId,
+  });
+  committed.state.interruptForSeek();
+  assert.equal(committed.state.getState(), "finishing", "the seek belongs to the new song");
+  assert.ok(!committed.sent.some((msg: any) => msg.type === "automixCancel"));
+});
+
+test("the transition state starts at the outgoing song's outro, bounded by the crossfade", () => {
+  const leadIn = (outroStart: number | null | undefined) => {
+    const env = environment();
+    env.state._state = "analyzing";
+    env.event("automixStatus", {
+      status: {
+        state: "waiting",
+        enabled: true,
+        transitionId: env.transitionId,
+        currentIndex: 0,
+        nextIndex: 1,
+        crossfadeStart: 250,
+        crossfadeDuration: 8,
+        outroStart,
+      },
+    });
+    return env.music.autoMixState.leadInStart;
+  };
+  assert.equal(leadIn(230), 230);
+  assert.equal(leadIn(100), 205, "no more than 45 s ahead of the mix");
+  assert.equal(leadIn(260), 250, "never after the mix starts");
+  assert.equal(leadIn(null), 242, "without an analysis, one crossfade length ahead");
+});
+
+test("pausing just before a native cue preserves it until playback reaches it after resume", () => {
+  const env = environment();
+  env.state._crossfadeStartTime = 92;
+  env.sound.pause();
+  env.advance(60_000);
+  env.state.monitorPlayback(env.sound);
+  assert.equal(env.state.getState(), "waiting");
+  assert.equal(env.state._nativeAutoMixReady, true);
+  assert.deepEqual(env.sent, []);
+  assert.deepEqual(env.commits, []);
+
+  env.sound.play();
+  env.state.monitorPlayback(env.sound);
+  assert.deepEqual(env.sent, [], "elapsed pause time must not reach the cue");
+  env.advance(2_000);
+  env.state.monitorPlayback(env.sound);
+  assert.equal(env.sent.length, 1);
+  assert.equal((env.sent[0] as any).type, "automixForceStart");
+});
+
+test("pausing while native analysis or preparation is pending preserves the backend plan", () => {
+  for (const phase of ["analyzing", "waiting"]) {
+    const env = environment();
+    env.state._state = phase;
+    env.sound.pause();
+    env.state.monitorPlayback(env.sound);
+    assert.equal(env.state.getState(), phase);
+    assert.deepEqual(env.sent, [], "pause must not send automixCancel");
+    assert.equal(env.state._activeTransition.id, env.transitionId);
+  }
+});
+
+test("a backend track advance re-arms native preparation instead of retaining the previous ready flag", () => {
+  const env = environment(true);
+  env.music.persistData.playSongIndex = 1;
+  env.state.onTrackStarted(env.sound, 2);
+  assert.equal(env.state.getState(), "analyzing");
+  assert.equal(env.state._nativeAutoMixPreparing, true);
+  assert.equal(env.state._nativeAutoMixReady, false);
+  assert.equal(env.state._nativeNextIndex, 0);
+  assert.equal(env.state._activeTransition.fromSongId, 2);
+  assert.notEqual(env.state._activeTransition.id, env.transitionId);
+  assert.deepEqual(env.sent, [], "re-arming must not cancel the backend's playing sound");
+});
+
+test("a late URL resolution cannot prepare the retired track or clear a newer prepare", async () => {
+  const env = environment(true);
+  env.state._nativeAutoMixReady = false;
+  env.state._startNativeAutoMixPrepare(100);
+  const retired = env.state._activeTransition.id;
+  env.state._clearTransition(retired);
+  env.state._nativeAutoMixPreparing = false;
+  env.state._nativeAutoMixReady = false;
+  env.state._startNativeAutoMixPrepare(100);
+  const current = env.state._activeTransition.id;
+  assert.notEqual(current, retired);
+  env.resolveNext();
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.deepEqual(env.sent, [], "retired resolution must not publish configure/prepare");
+  assert.equal(
+    env.state._nativeAutoMixPreparing,
+    true,
+    "old finally must not clear the new in-flight state",
+  );
+  env.resolveNext();
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  const prepares = env.sent.filter((msg: any) => msg.type === "automixPrepareNext") as any[];
+  assert.equal(prepares.length, 1);
+  assert.equal(prepares[0].transitionId, current);
+  assert.deepEqual(prepares[0].currentIdentity, { provider: "netease", id: "1" });
+  assert.deepEqual(prepares[0].nextIdentity, { provider: "netease", id: "2" });
+});
+
+test("a backend seek cancellation allows the same track to prepare again", () => {
+  for (const phase of ["analyzing", "waiting"]) {
+    const env = environment(true);
+    env.state._state = phase;
+    env.state._nativeAutoMixPreparing = phase === "analyzing";
+    env.event("automixStatus", {
+      status: { state: "idle", enabled: true, currentIndex: 0, transitionId: env.transitionId },
+    });
+    assert.equal(env.state.getState(), "idle", "Rust discarded the plan on seek");
+    assert.equal(env.state._nativeAutoMixReady, false);
+    assert.equal(env.state._nativeAutoMixPreparing, false);
+    assert.deepEqual(env.sent, [], "adopting cancellation must not send another cancel");
+    env.state._handleIdle(90, 100);
+    assert.equal(env.state.getState(), "analyzing");
+    assert.notEqual(env.state._activeTransition.id, env.transitionId);
+  }
+});
+
+test("a backend seek cancelling a running crossfade returns to the outgoing song", () => {
+  const env = environment();
+  env.event("automixCrossfadeStarted", { duration: 8, transitionId: env.transitionId });
+  assert.equal(env.hidesLyrics(), true);
+  env.event("automixStatus", {
+    status: { state: "idle", enabled: true, currentIndex: 0, transitionId: env.transitionId },
+  });
+  assert.equal(env.state.getState(), "idle", "the OS seek cancelled the mix before its handoff");
+  assert.equal(env.hidesLyrics(), false);
+  assert.deepEqual(env.commits, []);
+  assert.ok(!env.sent.some((msg: any) => msg.type === "automixCancel"));
+});
+
+test("configuration idle snapshots and retired cancellations preserve a new prepare", () => {
+  const env = environment();
+  env.state._state = "analyzing";
+  env.state._nativeAutoMixPreparing = true;
+  for (const transitionId of [null, env.transitionId + 1]) {
+    env.event("automixStatus", {
+      status: { state: "idle", enabled: true, currentIndex: 0, transitionId },
+    });
+    assert.equal(env.state.getState(), "analyzing");
+    assert.equal(env.state._activeTransition.id, env.transitionId);
+  }
+});

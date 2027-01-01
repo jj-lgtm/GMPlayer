@@ -1,8 +1,7 @@
 <template>
   <div class="playlists">
-    <div class="data">
+    <div class="toolbar">
       <n-button
-        class="add"
         type="primary"
         strong
         secondary
@@ -17,11 +16,14 @@
       <!-- 新建歌单 -->
       <CreatePlaylist ref="createPlaylistRef" />
     </div>
-    <CoverLists :listData="user.getUserPlayLists.own" />
+    <CoverLists
+      :listData="user.getUserPlayLists.own"
+      :loading="user.getUserPlayLists.isLoading || !user.getUserPlayLists.has"
+    />
   </div>
 </template>
 
-<script setup>
+<script setup lang="ts">
 import { AddCircleRound } from "@vicons/material";
 import { userStore } from "@/store";
 import { useI18n } from "vue-i18n";
@@ -34,19 +36,16 @@ const createPlaylistRef = ref(null);
 
 onMounted(() => {
   $setSiteTitle(t("nav.user") + " - " + t("nav.userChildren.playlist"));
-  if (!user.getUserPlayLists.has && !user.getUserPlayLists.isLoading)
-    user.setUserPlayLists();
+  if (!user.getUserPlayLists.has && !user.getUserPlayLists.isLoading) user.setUserPlayLists();
 });
 </script>
 
 <style lang="scss" scoped>
 .playlists {
-  .data {
-    width: 100%;
-    margin: 20px 0;
+  .toolbar {
     display: flex;
     align-items: center;
-    justify-content: space-between;
+    margin-bottom: 16px;
   }
 }
 </style>

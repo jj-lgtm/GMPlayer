@@ -19,12 +19,9 @@
           :placeholder="$t('other.asIdDes')"
           :show-button="false"
         />
-        <n-popover trigger="hover" :keep-alive-on-hover="false">
+        <n-popover trigger="hover" :keep-alive-on-hover="false" :disabled="isTouchOnly()">
           <template #trigger>
-            <n-button
-              style="margin-left: 12px"
-              @click="toSearch(cloudMatchBeforeData.name)"
-            >
+            <n-button style="margin-left: 12px" @click="toSearch(cloudMatchBeforeData.name)">
               <template #icon>
                 <n-icon :component="Search" />
               </template>
@@ -41,17 +38,8 @@
         </n-button>
       </n-form-item>
     </n-form>
-    <n-card
-      v-if="cloudMatchId"
-      content-style="padding: 16px"
-      :bordered="false"
-      embedded
-    >
-      <SmallSongData
-        ref="smallSongDataRef"
-        :getDataByID="cloudMatchId"
-        notJump
-      />
+    <n-card v-if="cloudMatchId" content-style="padding: 16px" :bordered="false" embedded>
+      <SmallSongData ref="smallSongDataRef" :getDataByID="cloudMatchId" notJump />
     </n-card>
     <template #footer>
       <n-space justify="end">
@@ -72,6 +60,7 @@
 
 <script setup>
 import { setCloudMatch } from "@/api/user";
+import { isTouchOnly } from "@/utils/ui/touchOnly";
 import { userStore } from "@/store";
 import { useI18n } from "vue-i18n";
 import { Search } from "@icon-park/vue-next";
@@ -94,7 +83,7 @@ const cloudMatchValue = ref({
 
 // 歌曲纠正
 const setCloudMatchBtn = (data) => {
-  if (data.sid == data.asid) {
+  if (data.sid === data.asid) {
     $message.error(t("other.noNeedMatch"));
   } else {
     if (!smallSongDataRef.value) {

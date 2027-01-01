@@ -1,436 +1,685 @@
 <template>
-  <div class="cover">
-    <Transition name="fade" mode="out-in">
-      <div :key="`cover_pic--${music.getPlaySongData.album.pic}`"
-        :class="['pic', !music.getPlayState ? 'pause' : '', music.getLoadingState ? 'loading' : '']">
-        <img class="album" :src="music.getPlaySongData
-          ? music.getPlaySongData.album.picUrl.replace(/^http:/, 'https:') +
-          '?param=1024y1024'
-          : '/images/pic/default.png'
-          " alt="cover" />
-        <img class="shadow" :src="music.getPlaySongData
-          ? music.getPlaySongData.album.picUrl.replace(/^http:/, 'https:') +
-          '?param=1024y1024'
-          : '/images/pic/default.png'
-          " alt="shadow" />
-      </div>
-    </Transition>
-    <div class="control">
-      <div class="data">
-        <div class="desc">
-          <span class="name text-hidden">
-            {{
-              music.getPlaySongData
-                ? music.getPlaySongData.name
-                : $t("other.noSong")
-            }}
-          </span>
-          <div v-if="music.getPlaySongData" class="message">
-            <AllArtists :artistsData="[
-              music.getPlaySongData.artist[0],
-              music.getPlaySongData.artist[1]
-                ? music.getPlaySongData.artist[1]
-                : null,
-            ]" />
-            <span class="ablum text-hidden" @click="
-              routerJump('/album', {
-                id: music.getPlaySongData
-                  ? music.getPlaySongData.album.id
-                  : null,
-              })
-              ">
-              {{ music.getPlaySongData.album.name }}
-            </span>
-          </div>
+  <div ref="coverContainerRef" class="player-cover-container">
+    <div class="cover-stage">
+      <!-- An AutoMix hand-off is already blended by the overlay; fading the base again would
+           flash the outgoing cover under it. -->
+      <Transition :name="mixIncoming ? 'automix-cut' : 'fade'" mode="out-in">
+        <div
+          :key="`cover_pic--${music.getPlaySongData?.album?.pic ?? defaultCover}`"
+          :class="[
+            'pic',
+            !music.getPlayState ? 'pause' : '',
+            music.getLoadingState ? 'loading' : '',
+          ]"
+        >
+          <Motion
+            :key="sharedLayoutIds.cover"
+            as-child
+            :layout-id="sharedLayoutIds.cover"
+            :transition="sharedContentTransition"
+          >
+            <!-- `decoding="async"` because a local cover is stored at whatever
+                 resolution the file embedded — often 1500-3000px, with no
+                 server-side `?param=` resize to lean on — and a synchronous
+                 decode of that lands on the main thread at every track change. -->
+            <img
+              class="album"
+              decoding="async"
+              :src="coverUrl(music.getPlaySongData?.album?.picUrl, 1024)"
+              alt="cover"
+            />
+          </Motion>
+          <img
+            v-if="mixIncoming"
+            class="album automix-cover automix-in"
+            decoding="async"
+            :src="coverUrl(mixIncoming.album?.picUrl, 1024)"
+            alt=""
+          />
         </div>
-        <n-icon v-if="music.getPlaySongData && user.userLogin" class="like" size="20" :component="music.getSongIsLike(music.getPlaySongData.id)
-          ? FavoriteRound
-          : FavoriteBorderRound
-          " @click.stop="
-            music.getSongIsLike(music.getPlaySongData.id)
-              ? music.changeLikeList(music.getPlaySongData.id, false)
-              : music.changeLikeList(music.getPlaySongData.id, true)
-            " />
+      </Transition>
+    </div>
+    <div :class="['controls', { tinted: setting.immersivePlayer }]">
+      <div class="song-info">
+        <div class="text">
+          <Motion
+            :key="sharedLayoutIds.title"
+            as-child
+            :layout-id="sharedLayoutIds.title"
+            :transition="sharedContentTransition"
+          >
+            <span class="name">
+              <Transition name="automix-meta" mode="out-in">
+                <OverflowMarquee :key="music.getPlaySongData?.id" :speed="36">
+                  {{ music.getPlaySongData ? music.getPlaySongData.name : $t("other.noSong") }}
+                </OverflowMarquee>
+              </Transition>
+            </span>
+          </Motion>
+          <Motion
+            v-if="music.getPlaySongData"
+            :key="sharedLayoutIds.artists"
+            as-child
+            :layout-id="sharedLayoutIds.artists"
+            :transition="sharedContentTransition"
+          >
+            <span class="artists">
+              <Transition name="automix-meta" mode="out-in">
+                <OverflowMarquee :key="music.getPlaySongData?.id">
+                  <span v-for="(ar, index) in music.getPlaySongData.artist" :key="ar.id">
+                    <span
+                      v-button
+                      class="artist-name"
+                      @click="routerJump('/artist', { id: ar.id })"
+                      >{{ ar.name }}</span
+                    >
+                    <span v-if="index < music.getPlaySongData.artist.length - 1"
+                      >&nbsp;/&nbsp;</span
+                    >
+                  </span>
+                </OverflowMarquee>
+              </Transition>
+            </span>
+          </Motion>
+        </div>
+        <div class="action-row">
+          <n-icon
+            class="like-button"
+            size="24"
+            :component="
+              music.getPlaySongData && music.getSongIsLike(music.getPlaySongData.id)
+                ? StarRound
+                : StarBorderRound
+            "
+            @click.stop="
+              music.getPlaySongData &&
+              (music.getSongIsLike(music.getPlaySongData.id)
+                ? music.changeLikeList(music.getPlaySongData.id, false)
+                : music.changeLikeList(music.getPlaySongData.id, true))
+            "
+          />
+          <n-dropdown
+            v-if="music.getPlaySongData && moreOptions.length"
+            :options="moreOptions"
+            trigger="click"
+            placement="bottom-end"
+            @select="handleMoreSelect"
+          >
+            <n-icon class="more-button" size="24" :component="MoreHorizRound" />
+          </n-dropdown>
+        </div>
       </div>
-      <div class="time">
-        <span>{{ music.getPlaySongTime.songTimePlayed }}</span>
-        <vue-slider v-model="music.getPlaySongTime.barMoveDistance" @drag-start="music.setPlayState(false)"
-          @drag-end="sliderDragEnd" @click.stop="
-            songTimeSliderUpdate(music.getPlaySongTime.barMoveDistance)
-            " :tooltip="'none'" />
-        <span>{{ music.getPlaySongTime.songTimeDuration }}</span>
+      <div class="progress-bar">
+        <div class="slider-wrapper">
+          <BouncingSlider
+            :value="music.getPlaySongTime.currentTime || 0"
+            :min="0"
+            :max="music.getPlaySongTime.duration || 1"
+            :is-playing="music.getPlayState"
+            :buffered="music.bufferedTime"
+            :transition-phase="autoMixBarPhase"
+            @update:value="handleProgressSeek"
+          />
+        </div>
+        <div class="time-info">
+          <span class="time-text">{{ elapsedLabel }}</span>
+          <!-- "过渡" replaces the whole quality badge in one centred slot, so it is centred
+               whatever the quality badge's width (global `.automix-tag-slot`). -->
+          <div v-if="qualityText || autoMixTransitioning" class="automix-tag-slot">
+            <Transition name="automix-tag-swap">
+              <div v-if="autoMixTransitioning" key="automix" class="quality-badge automix-tag">
+                <span class="automix-tag-text">{{ $t("player.autoMixTransition") }}</span>
+              </div>
+              <div v-else key="quality" class="quality-badge">
+                <n-icon :component="IconLossless" />
+                <span class="quality-label">{{ qualityText }}</span>
+              </div>
+            </Transition>
+          </div>
+          <span class="time-text">{{ remainingTime }}</span>
+        </div>
       </div>
       <div class="buttons">
-        <n-icon :style="music.getPersonalFmMode
-          ? 'opacity: 0.2;pointer-events: none;'
-          : null
-          " size="16" class="mode" :component="music.getPlaySongMode === 'normal'
-            ? PlayCycle
-            : music.getPlaySongMode === 'random'
-              ? ShuffleOne
-              : PlayOnce
-            " @click="music.setPlaySongMode()" />
-        <n-icon v-if="!music.getPersonalFmMode" class="prev" size="30" :component="SkipPreviousRound"
-          @click.stop="music.setPlaySongIndex('prev')" />
-        <n-icon v-else class="dislike" size="20" :style="!user.userLogin ? 'opacity: 0.2;pointer-events: none;' : null"
-          :component="ThumbDownRound" @click="music.setFmDislike(music.getPersonalFmData.id)" />
-        <div class="play-state">
-          <n-button :loading="music.getLoadingState" secondary circle :keyboard="false" :focusable="false">
-            <template #icon>
-              <Transition name="fade" mode="out-in">
-                <n-icon size="42" :component="music.getPlayState ? PauseRound : PlayArrowRound"
-                  @click.stop="music.setPlayState(!music.getPlayState)" />
-              </Transition>
-            </template>
-          </n-button>
+        <n-icon
+          :style="music.getPersonalFmMode ? 'opacity: 0.2;pointer-events: none;' : null"
+          class="button-icon"
+          :class="{ active: music.getPlaySongMode !== 'normal' }"
+          :component="playModeIcon"
+          @click="cyclePlayMode"
+        />
+        <n-icon
+          v-if="!music.getPersonalFmMode"
+          class="button-icon skip-icon"
+          :component="IconRewind"
+          @click.stop="music.setPlaySongIndex('prev')"
+        />
+        <n-icon
+          v-else
+          class="button-icon dislike"
+          :style="!user.userLogin ? 'opacity: 0.2;pointer-events: none;' : null"
+          :component="ThumbDownRound"
+          @click="music.setFmDislike(music.getPersonalFmData.id)"
+        />
+        <!-- Same as the mini player: a spinner while a track loads; pause stays clickable while
+             it only rebuffers. -->
+        <div
+          class="button-icon"
+          :class="{ loading: loadBlocksPlay }"
+          @click.stop="!loadBlocksPlay && music.setPlayState(!music.getPlayState)"
+        >
+          <Transition name="fade" mode="out-in">
+            <n-spin v-if="music.getLoadingState" :size="26" stroke="currentColor" />
+            <n-icon v-else :component="music.getPlayState ? IconPause : IconPlay" />
+          </Transition>
         </div>
-        <n-icon class="next" size="30" :component="SkipNextRound" @click.stop="music.setPlaySongIndex('next')" />
-        <n-icon class="comment" size="18" :component="MessageFilled" @click="
-          routerJump('/comment', {
-            id: music.getPlaySongData ? music.getPlaySongData.id : null,
-          })
-          " />
+        <n-icon
+          class="button-icon skip-icon"
+          :component="IconForward"
+          @click.stop="music.setPlaySongIndex('next')"
+        />
+        <n-icon class="button-icon" :component="MessageRound" @click.stop="$emit('openComments')" />
       </div>
-      <div class="volume">
-        <n-popover trigger="hover" placement="top-start" :keep-alive-on-hover="false">
-          <template #trigger>
-            <n-icon size="28" :component="persistData.playVolume == 0
-              ? VolumeOffRound
-              : persistData.playVolume < 0.4
-                ? VolumeMuteRound
-                : persistData.playVolume < 0.7
-                  ? VolumeDownRound
-                  : VolumeUpRound
-              " @click="volumeMute" />
+      <div class="volume-control">
+        <BouncingSlider
+          :value="persistData.playVolume"
+          :min="0"
+          :max="1"
+          :change-on-drag="true"
+          @update:value="(val) => (persistData.playVolume = val)"
+        >
+          <template #before-icon>
+            <n-icon size="18" :component="VolumeOffRound" />
           </template>
-          {{
-            persistData.playVolume > 0
-              ? $t("general.name.mute")
-              : $t("general.name.unmute")
-          }}
-        </n-popover>
-        <vue-slider :tooltip="'none'" :min="0" :max="1" :interval="0.001" v-model="persistData.playVolume" />
-        <span>100%</span>
+          <template #after-icon>
+            <n-icon size="18" :component="VolumeUpRound" />
+          </template>
+        </BouncingSlider>
       </div>
     </div>
   </div>
 </template>
 
 <script setup>
+import { vButton } from "@/utils/ui/buttonRole";
 import {
-  PlayArrowRound,
-  PauseRound,
-  SkipNextRound,
-  SkipPreviousRound,
-  MessageFilled,
+  MoreHorizRound,
   ThumbDownRound,
-  FavoriteBorderRound,
-  FavoriteRound,
+  StarBorderRound,
+  StarRound,
   VolumeOffRound,
-  VolumeMuteRound,
-  VolumeDownRound,
   VolumeUpRound,
+  MessageRound,
+  PictureInPictureAltRound,
+  ClosedCaptionRound,
+  SubtitlesRound,
 } from "@vicons/material";
-import { PlayCycle, PlayOnce, ShuffleOne } from "@icon-park/vue-next";
-import { musicStore, userStore } from "@/store";
+import { computed, h, onMounted, ref } from "vue";
+import IconForward from "./icons/IconForward.vue";
+import IconRewind from "./icons/IconRewind.vue";
+import IconPlay from "./icons/IconPlay.vue";
+import IconLossless from "./icons/IconLossless.vue";
+import IconPause from "./icons/IconPause.vue";
+import { ShuffleOne, PlayOnce, PlayCycle } from "@icon-park/vue-next";
+import { musicStore, userStore, settingStore } from "@/store";
 import { storeToRefs } from "pinia";
-import { useRouter } from "vue-router";
-import { setSeek } from "@/utils/Player";
-import AllArtists from "@/components/DataList/AllArtists.vue";
-import VueSlider from "vue-slider-component";
-import "vue-slider-component/theme/default.css";
+import { useLayerNavigation } from "@/utils/navigation";
+import { seekActiveSound } from "@/utils/AudioContext";
+import { coverUrl } from "@/utils/ncm/coverUrl";
+import { getRemainingTime } from "@/utils/timeTools";
+import { useQualityText } from "@/composables/useQualityText";
+import {
+  useAutoMixBarPhase,
+  useAutoMixElapsed,
+  useAutoMixTransition,
+} from "@/composables/useAutoMixTransition";
+import { useAutoMixVisual } from "@/composables/useAutoMixVisual";
+import BouncingSlider from "./BouncingSlider.vue";
+import defaultCover from "/images/pic/default.png?url";
+import gsap from "gsap";
+import { NIcon } from "naive-ui";
+import { useI18n } from "vue-i18n";
+import { isWindowsTauri } from "@/utils/tauri/core/runtime";
+import { windowManager } from "@/utils/tauri/window/manager";
+import { Motion } from "motion-v";
+import { getDesktopPlayerSharedLayoutIds } from "./desktopSharedLayout";
 
-const router = useRouter();
+const navigation = useLayerNavigation();
+defineEmits(["openComments"]);
 const music = musicStore();
 const user = userStore();
+const setting = settingStore();
 const { persistData } = storeToRefs(music);
+const { t } = useI18n();
+const isTauriEnv = ref(typeof window !== "undefined" && "__TAURI__" in window);
+// Shared elements should hand off only between views of the same song. Remounting
+// them under a song-scoped layout id prevents track changes from scaling old
+// artwork/text into the new song's geometry.
+const sharedLayoutIds = computed(() => getDesktopPlayerSharedLayoutIds(music.getPlaySongData?.id));
+const sharedContentTransition = {
+  type: "spring",
+  stiffness: 180,
+  damping: 42,
+  mass: 1.35,
+  restDelta: 0.001,
+  restSpeed: 0.01,
+};
+
+// MiniPlayer / DesktopLyrics 切换
+const toggleMiniPlayer = async () => {
+  const state = await windowManager.getWindowState("mini-player");
+  if (state?.exists) {
+    windowManager.toggleWindow("mini-player");
+  } else {
+    windowManager.createWindow("mini-player");
+  }
+};
+
+const toggleDesktopLyrics = async () => {
+  const state = await windowManager.getWindowState("desktop-lyrics");
+  if (state?.exists) {
+    if (state.visible) {
+      const tauri = window.__TAURI__;
+      if (tauri) await tauri.event.emit("desktop-lyrics-unlock");
+    } else {
+      windowManager.showWindow("desktop-lyrics");
+    }
+  } else {
+    windowManager.createWindow("desktop-lyrics");
+  }
+};
+
+const openTaskbarLyrics = async () => {
+  await windowManager.openTaskbarLyrics();
+};
+
+// 更多菜单
+const renderIcon = (icon) => () => h(NIcon, { size: 18 }, { default: () => h(icon) });
+
+const moreOptions = computed(() => {
+  const options = [];
+  if (isTauriEnv.value) {
+    options.push(
+      {
+        label: t("setting.miniPlayer"),
+        key: "miniPlayer",
+        icon: renderIcon(PictureInPictureAltRound),
+      },
+      { label: t("setting.desktopLyrics"), key: "desktopLyrics", icon: renderIcon(SubtitlesRound) },
+    );
+    if (setting.taskbarLyrics && isWindowsTauri()) {
+      options.push({
+        label: t("setting.taskbarLyrics"),
+        key: "taskbarLyrics",
+        icon: renderIcon(ClosedCaptionRound),
+      });
+    }
+  }
+  return options;
+});
+
+const handleMoreSelect = (key) => {
+  if (key === "miniPlayer") toggleMiniPlayer();
+  else if (key === "desktopLyrics") toggleDesktopLyrics();
+  else if (key === "taskbarLyrics") openTaskbarLyrics();
+};
+
+const qualityText = useQualityText();
+const autoMixBarPhase = useAutoMixBarPhase();
+const autoMixTransitioning = useAutoMixTransition(autoMixBarPhase);
+const elapsedLabel = useAutoMixElapsed(autoMixTransitioning);
+const { incoming: mixIncoming } = useAutoMixVisual();
+
+const loadBlocksPlay = computed(
+  () => music.getLoadingState && music.getLoadingStage !== "rebuffering",
+);
+
+// 剩余时间（负数格式）
+const remainingTime = computed(() => getRemainingTime(music.getPlaySongTime));
+
+// 播放模式图标
+const playModeIcon = computed(() => {
+  const mode = music.getPlaySongMode;
+  if (mode === "random") return ShuffleOne;
+  if (mode === "single") return PlayOnce;
+  return PlayCycle;
+});
+
+// 循环切换播放模式: normal → random → single → normal
+const cyclePlayMode = () => {
+  const mode = music.getPlaySongMode;
+  if (mode === "normal") {
+    music.setPlaySongMode("random");
+  } else if (mode === "random") {
+    music.setPlaySongMode("single");
+  } else {
+    music.setPlaySongMode("normal");
+  }
+};
 
 // 歌曲进度条更新
-const sliderDragEnd = () => {
-  songTimeSliderUpdate(music.getPlaySongTime.barMoveDistance);
-  music.setPlayState(true);
-};
-const songTimeSliderUpdate = (val) => {
-  if (typeof $player !== "undefined" && music.getPlaySongTime?.duration) {
-    const currentTime = (music.getPlaySongTime.duration / 100) * val;
-    setSeek($player, currentTime);
+const handleProgressSeek = (val) => {
+  if (music.getPlaySongTime?.duration) {
+    seekActiveSound(val);
   }
 };
 
 // 页面跳转
 const routerJump = (url, query) => {
-  music.setBigPlayerState(false);
-  router.push({
+  navigation.openPage({
     path: url,
     query,
   });
 };
 
-const volumeMute = () => {
-  if (persistData.value.playVolume > 0) {
-    persistData.value.playVolumeMute = persistData.value.playVolume;
-    persistData.value.playVolume = 0;
-  } else {
-    persistData.value.playVolume = persistData.value.playVolumeMute;
-  }
+// GSAP 动画
+// Scoped to this component's own buttons (a document-wide query would attach
+// to other components' .button-icon nodes and outlive this instance), and
+// removed on unmount so playerStyle toggles don't stack orphaned closures.
+const coverContainerRef = ref(null);
+const buttonAnimationCleanups = [];
+// 卸载时要 kill 的目标。不能用 gsap.context：context 只在它那个函数**同步执行
+// 期间**把新建的 tween 记进作用域（gsap-core 里 Context.add 在调用前后设置 /
+// 还原模块级的 _context，Animation 构造函数只在 _context 有值时 push 自己）。
+// 这里 tween 全是之后在事件回调里建的，那时 _context 早已还原成 null，
+// ctx.data 始终是空的，revert() 什么都不会 kill、也不会还原内联样式。
+// 直接留住节点、卸载时 killTweensOf 才真的有效。
+let animatedButtons = [];
+
+// 每个交互的时长/缓动是刻意不同的（按下更快更硬），所以这里保留 gsap.to 而
+// 不是收敛成一个 quickTo。overwrite: "auto" 是关键：快速进出时新 tween 会
+// 接管同一目标上同属性的旧 tween，否则两条 tween 会同时 tick 并互相抢写。
+const BUTTON_SCALE_TWEENS = {
+  enter: { scale: 1.1, duration: 0.2, ease: "power1.out" },
+  leave: { scale: 1, duration: 0.2, ease: "power1.inOut" },
+  down: { scale: 0.9, duration: 0.1, ease: "power1.in" },
+  up: { scale: 1.1, duration: 0.2, ease: "power1.out" },
 };
+
+onMounted(() => {
+  const root = coverContainerRef.value;
+  if (!root) return;
+  animatedButtons = Array.from(root.querySelectorAll(".button-icon"));
+  animatedButtons.forEach((button) => {
+    const tweenTo = (vars) => gsap.to(button, { ...vars, overwrite: "auto" });
+    const onMouseEnter = () => tweenTo(BUTTON_SCALE_TWEENS.enter);
+    const onMouseLeave = () => tweenTo(BUTTON_SCALE_TWEENS.leave);
+    const onMouseDown = () => tweenTo(BUTTON_SCALE_TWEENS.down);
+    const onMouseUp = () => tweenTo(BUTTON_SCALE_TWEENS.up);
+
+    button.addEventListener("mouseenter", onMouseEnter);
+    button.addEventListener("mouseleave", onMouseLeave);
+    button.addEventListener("mousedown", onMouseDown);
+    button.addEventListener("mouseup", onMouseUp);
+    buttonAnimationCleanups.push(() => {
+      button.removeEventListener("mouseenter", onMouseEnter);
+      button.removeEventListener("mouseleave", onMouseLeave);
+      button.removeEventListener("mousedown", onMouseDown);
+      button.removeEventListener("mouseup", onMouseUp);
+    });
+  });
+});
+
+onUnmounted(() => {
+  buttonAnimationCleanups.forEach((cleanup) => cleanup());
+  buttonAnimationCleanups.length = 0;
+  if (animatedButtons.length) {
+    // 悬停中卸载（点歌手名跳转、切 playerStyle）时 tween 还在飞：不 kill 的话
+    // 它会继续对着已脱离文档的节点跑完。clearProps 抹掉 GSAP 写在行内的
+    // transform，这样 DOM 被复用时不会残留 scale。
+    gsap.killTweensOf(animatedButtons);
+    gsap.set(animatedButtons, { clearProps: "transform" });
+    animatedButtons = [];
+  }
+});
 </script>
 
 <style lang="scss" scoped>
-.cover {
+.player-cover-container {
+  /* 高度预算：控件区约 15rem + 纵向 gap 2rem + 上下对称 padding 各 2.5rem */
+  --cover-controls-budget: 19.5rem;
+  --cover-size: max(10rem, min(50vh, 38vw, calc(100vh - var(--cover-controls-budget) - 5rem)));
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2rem;
+  /* 顶部为绝对定位的关闭手柄保留出画余量（矮窗口不被居中布局顶出视口）；
+     底部等量 padding 保持视觉中心对称 */
+  padding: 2.5rem 0;
+
+  @media screen and (max-height: 768px) {
+    --cover-size: max(9rem, min(45vh, 38vw, calc(100vh - var(--cover-controls-budget) - 4.5rem)));
+    gap: 1.5rem;
+    padding: 2.25rem 0;
+  }
+
+  .cover-stage {
+    position: relative;
+    /* 同时受容器实际宽度约束（.left 为 40% 宽减内边距，38vw 在窄局部会超宽） */
+    width: min(var(--cover-size), 100%);
+    aspect-ratio: 1 / 1;
+  }
+
   .pic {
     position: relative;
-    width: 50vh;
-    height: 50vh;
-    z-index: 1;
-    transition: transform 0.5s cubic-bezier(0.34, 1.56, 0.64, 1),
-      opacity 0.5s cubic-bezier(0.34, 1.56, 0.64, 1),
-      filter 0.5s cubic-bezier(0.34, 1.56, 0.64, 1);
-
+    width: 100%;
+    height: 100%;
+    border-radius: var(--radius-panel);
+    transition:
+      transform var(--duration-500) var(--ease-out),
+      filter var(--duration-500) var(--ease-out);
     &.pause {
-      transform: scale(0.9);
+      transform: scale(0.95);
     }
-
     &.loading {
-      transform: scale(0.9);
-      filter: opacity(0.2) grayscale(0.8);
+      transform: scale(0.95);
+      filter: grayscale(0.8);
     }
-
-    // overflow: hidden;
-    @media (max-width: 1200px) {
-      width: 44vh;
-      height: 44vh;
-    }
-
-    @media (max-width: 870px) {
-      width: 40vh;
-      height: 40vh;
-    }
-
     .album {
       width: 100%;
       height: 100%;
-      border-radius: 8px;
+      border-radius: var(--radius-panel);
     }
-
-    .shadow {
+    .automix-cover {
       position: absolute;
-      left: 0;
-      top: 12px;
-      height: 100%;
-      width: 100%;
-      filter: blur(16px) opacity(0.6);
-      transform: scale(0.92, 0.96);
-      z-index: -1;
-      background-size: cover;
-      aspect-ratio: 1/1;
+      inset: 0;
+      object-fit: cover;
     }
   }
+  .controls {
+    width: min(var(--cover-size), 100%);
+    /* 封面被矮窗口压得很小时，控件区保底宽度，避免按钮/时间挤作一团 */
+    min-width: min(18rem, 100%);
+    display: flex;
+    flex-direction: column;
+    gap: 1.25rem;
+    color: var(--main-cover-mix-color, rgb(239, 239, 239));
+    // 整块自己混到背景上（同右侧歌词的 .right）：入场、切换时它自己淡入位移，混合不断。
+    mix-blend-mode: plus-lighter;
 
-  .control {
-    margin-top: 24px;
+    :deep(.n-icon),
+    :deep(svg),
+    :deep(path) {
+      mix-blend-mode: plus-lighter;
+    }
 
-    .data {
-      width: 50vh;
+    :deep(.bouncing-slider) {
+      mix-blend-mode: plus-lighter;
+    }
+
+    .song-info {
       display: flex;
-      flex-direction: row;
-      align-items: center;
       justify-content: space-between;
+      align-items: center;
+      color: var(--main-cover-mix-color, rgb(239, 239, 239));
 
-      @media (max-width: 1200px) {
-        width: 44vh;
-      }
-
-      @media (max-width: 870px) {
-        width: 40vh;
-      }
-
-      .desc {
-        width: 100%;
-        padding-right: 4px;
-
+      .text {
+        display: flex;
+        flex: 1 1 auto;
+        min-width: 0;
+        mix-blend-mode: plus-lighter;
+        flex-direction: column;
+        gap: 0.25rem;
         .name {
-          font-size: 23px;
-          font-weight: bold;
-          -webkit-line-clamp: 2;
-          line-clamp: 2;
-
-          @media (max-width: 1200px) {
-            font-size: 20px;
-          }
+          font-size: clamp(1.15rem, calc(var(--cover-size) * 0.055), 1.5rem);
+          font-weight: 600;
         }
-
-        .message {
-          cursor: pointer;
-          display: flex;
-          align-items: center;
-          margin: 2px 0 6px;
-          font-size: 2vh;
-          font-size: 15px;
-          width: 100%;
-          color: var(--main-cover-color);
-
-          @media (max-width: 1200px) {
-            font-size: 14px;
-          }
-
-          .ablum {
-            transition: all 0.3s;
-
-            &:hover {
-              color: #fff;
-            }
-
-            &::before {
-              content: "·";
-              margin: 0 4px;
-            }
-          }
-
-          .artists {
-            flex-wrap: nowrap;
-
-            :deep(.artist) {
-              display: inline-block;
-              white-space: nowrap;
-
-              .name {
-                color: var(--main-cover-color);
-
-                &:hover {
-                  color: #fff;
-                }
+        .artists {
+          font-size: clamp(0.85rem, calc(var(--cover-size) * 0.04), 1rem);
+          opacity: 1;
+          .artist-name {
+            cursor: pointer;
+            @media (hover: hover) {
+              &:hover {
+                opacity: 1;
               }
             }
           }
         }
       }
-
-      .like {
-        padding: 8px;
-        border-radius: 8px;
-        transition: all 0.3s;
-        cursor: pointer;
-
-        &:hover {
-          background-color: #ffffff26;
+      .action-row {
+        display: flex;
+        align-items: center;
+        mix-blend-mode: plus-lighter;
+        gap: 0.5rem;
+        .like-button {
+          font-size: 1.75rem;
+          cursor: pointer;
+          opacity: 1;
+          transition: opacity var(--duration-200) var(--ease-out);
         }
 
-        &:active {
-          transform: scale(0.9);
-        }
-      }
-    }
-
-    .volume,
-    .time {
-      display: flex;
-      flex-direction: row;
-      align-items: center;
-
-      span {
-        opacity: 0.8;
-      }
-
-      .vue-slider {
-        margin: 0 10px;
-        width: 100% !important;
-        transform: translateY(-1px);
-        cursor: pointer;
-
-        :deep(.vue-slider-rail) {
-          background-color: #ffffff20;
-          border-radius: 25px;
-
-          .vue-slider-process {
-            background-color: var(--main-cover-color);
-          }
-
-          .vue-slider-dot {
-            width: 12px !important;
-            height: 12px !important;
-            box-shadow: none;
-          }
-
-          .vue-slider-dot-handle-focus {
-            box-shadow: none;
-          }
-
-          .vue-slider-dot-tooltip-inner {
-            background-color: var(--main-cover-color);
-            backdrop-filter: blur(2px);
-            border: none
-          }
-
-          .vue-slider-dot-tooltip-text {
-            color: var(--main-cover-color);
-          }
-
-          .vue-slider-dot-handle {
-            background-color: var(--main-cover-color);
-            backdrop-filter: blur(2px);
+        .more-button {
+          font-size: 1.75rem;
+          cursor: pointer;
+          opacity: 1;
+          transition: opacity var(--duration-200) var(--ease-out);
+          @media (hover: hover) {
+            &:hover {
+              opacity: 1;
+            }
           }
         }
       }
     }
-
-    .buttons {
-      margin-top: 26px;
+    .progress-bar {
       width: 100%;
       display: flex;
+      flex-direction: column;
+      gap: 0.5rem;
+      .slider-wrapper {
+        width: 100%;
+      }
+      .time-info {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 8px;
+        color: var(--main-cover-mix-color, rgb(239, 239, 239));
+        .time-text {
+          font-size: 0.75rem;
+          opacity: 1;
+          min-width: 36px;
+          mix-blend-mode: plus-lighter;
+          &:last-child {
+            text-align: right;
+          }
+        }
+        .automix-tag-slot {
+          flex: 0 1 auto;
+          max-width: calc(100% - 88px);
+        }
+        .quality-badge {
+          display: flex;
+          align-items: center;
+          gap: 4px;
+          min-width: 0;
+          background-color: rgba(255, 255, 255, 0.1);
+          color: var(--main-cover-mix-color, rgb(239, 239, 239));
+          font-size: 0.75rem;
+          padding: 2px 8px;
+          border-radius: var(--radius-xs);
+          white-space: nowrap;
+          .wave-icon {
+            width: 14px;
+            height: 14px;
+          }
+          .quality-label {
+            min-width: 0;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+          }
+        }
+      }
+    }
+    .buttons {
+      display: grid;
+      grid-template-columns: repeat(5, minmax(0, 1fr));
       align-items: center;
-      justify-content: center;
+      justify-items: center;
+      column-gap: clamp(0.25rem, calc(var(--cover-size) * 0.025), 0.75rem);
 
-      .play-state {
-        --n-width: 42px;
-        --n-height: 42px;
-        color: var(--main-cover-color);
-        margin: 0 12px;
-        transition:
-          background-color 0.3s,
-          transform 0.3s;
-
-        .n-icon {
-          transition: opacity 0.1s ease-in-out;
-          color: var(--main-cover-color);
-        }
-
-        &:hover {
-          transform: scale(1.1);
-        }
-
-        &:active {
-          transform: scale(1);
-        }
+      > * {
+        min-width: 0;
+        justify-self: center;
       }
 
-      .mode,
-      .comment {
-        &.n-icon {
-          opacity: 0.8;
-          margin: 0 6px;
-          padding: 8px;
-        }
-      }
-
-      .dislike {
-        padding: 10px !important;
-      }
-
-      .n-icon {
-        margin: 0 4px;
+      .button-icon {
+        width: clamp(2.25rem, calc(var(--cover-size) * 0.1), 3rem);
+        height: clamp(2.25rem, calc(var(--cover-size) * 0.1), 3rem);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-size: clamp(1.65rem, calc(var(--cover-size) * 0.072), 1.95rem);
+        color: var(--main-cover-mix-color, rgb(239, 239, 239));
+        mix-blend-mode: plus-lighter;
+        opacity: 1;
         cursor: pointer;
-        padding: 6px;
-        border-radius: 8px;
-        transition: all 0.3s;
-
-        &:hover {
-          background-color: #ffffff4d;
+        transition:
+          opacity var(--duration-200) var(--ease-out),
+          transform var(--duration-150) var(--ease-out);
+        @media (hover: hover) {
+          &:hover {
+            opacity: 1;
+          }
+        }
+        &.loading {
+          pointer-events: none;
+        }
+        &.active {
+          opacity: 1;
+          color: var(--main-cover-mix-color, rgb(239, 239, 239));
         }
 
-        &:active {
-          transform: scale(0.9);
+        &.skip-icon {
+          font-size: clamp(2.25rem, calc(var(--cover-size) * 0.105), 2.85rem);
         }
+      }
+    }
+    .volume-control {
+      display: flex;
+      align-items: center;
+
+      :deep(.n-icon) {
+        color: var(--main-cover-mix-color, rgb(239, 239, 239));
+        opacity: 1;
+      }
+    }
+
+    // 封面取色时与右侧歌词行同一套观感：主色 plus-lighter 叠到背景上，再留一点透明让底色透上来。
+    // 透明度同时是高光抑制——加色混合遇到亮封面会直接冲成纯白。
+    &.tinted {
+      .song-info .text {
+        .name {
+          opacity: 0.85;
+        }
+        .artists {
+          opacity: 0.6;
+        }
+      }
+      .time-info .time-text {
+        opacity: 0.6;
       }
     }
   }

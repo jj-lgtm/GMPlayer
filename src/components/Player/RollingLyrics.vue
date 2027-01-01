@@ -1,55 +1,83 @@
 <template>
-  <Transition>
-    <div :key="currentLyrics?.[0]?.startTime" 
-         :class="lyricClasses">
-      <LyricPlayer class="am-lyric" @line-click="handleLineClick" @lrcTextClick="handleLrcTextClick" />
-    </div>
-  </Transition>
+  <div :class="lyricClasses">
+    <LyricPlayer
+      class="am-lyric"
+      @lrcTextClick="handleLrcTextClick"
+      @lineShare="(lines, lineIndex, origin) => lyricShare.open({ lines, lineIndex, origin })"
+    >
+      <template v-if="credit" #bottomLine>
+        <strong>{{ t(`player.credits.${credit.kind}`) }}</strong>
+        <template v-for="(name, index) in credit.names" :key="name">
+          <a
+            v-if="credit.kind === 'authors'"
+            class="credit-author"
+            :href="`https://github.com/${name}`"
+            target="_blank"
+            rel="noreferrer noopener"
+            >{{ name }}</a
+          >
+          <span v-else>{{ name }}</span>
+          <span v-if="index < credit.names.length - 1">, </span>
+        </template>
+      </template>
+    </LyricPlayer>
+  </div>
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue';
+import { computed, ref, watchEffect } from "vue";
+import { useI18n } from "vue-i18n";
 import { musicStore, settingStore } from "../../store";
 import LyricPlayer from "../../libs/apple-music-like/LyricPlayer.vue";
-import { createLyricsProcessor } from "../../libs/apple-music-like/processLyrics";
+import { useLyricShare } from "@/composables/useLyricShare";
 
 const emit = defineEmits<{
-  lrcTextClick: [time: number]
+  lrcTextClick: [time: number];
 }>();
 
 const music = musicStore();
+const lyricShare = useLyricShare();
 const setting = settingStore();
-
-// 处理歌词点击
-const handleLineClick = (e: { line: { getLine: () => { startTime: number } } }) => {
-  const time = e.line.getLine().startTime;
-  if (time != null) {
-    emit("lrcTextClick", time / 1000);
-  }
-};
+const { t } = useI18n();
 
 // 直接处理从 LyricPlayer 传递的 lrcTextClick 事件
 const handleLrcTextClick = (time: number) => {
   emit("lrcTextClick", time);
 };
 
+type CreditKind = "authors" | "songwriters";
+
+// 尾栏署名，取舍规则同 AMLL Player 的 BottomLyricInfo
+const credit = computed(() => {
+  const credits = music.songLyric?.credits;
+  const mode = setting.lyricCreditsMode;
+  if (!credits || mode === "none") return null;
+  const order: CreditKind[] =
+    mode === "preferAuthors"
+      ? ["authors", "songwriters"]
+      : mode === "preferSongwriters"
+        ? ["songwriters", "authors"]
+        : [mode];
+  const kind = order.find((k) => credits[k].length > 0);
+  return kind ? { kind, names: credits[kind] } : null;
+});
+
+// Hidden only until the playing song's lyrics are first revealed. Loading can flicker after that
+// (a track that loaded paused reports "loading" again until audio is heard; a stream rebuffers),
+// and every flicker used to blank the lyrics already on screen.
+const songId = computed(() => music.getPlaySongData?.id ?? null);
+const revealedSongId = ref<unknown>(null);
+watchEffect(() => {
+  if (!music.isLoadingSong) revealedSongId.value = songId.value;
+});
+
 // 计算歌词容器的类名
 const lyricClasses = computed(() => ({
-  'lyric-am': true,
-  'lyric-left': setting.lyricsPosition === 'left',
-  'lyric-center': setting.lyricsPosition === 'center',
-  'loading': music.isLoadingSong
+  "lyric-am": true,
+  "lyric-left": setting.lyricsPosition === "left",
+  "lyric-center": setting.lyricsPosition === "center",
+  loading: music.isLoadingSong && revealedSongId.value !== songId.value,
 }));
-
-// 获取当前歌词
-const currentLyrics = computed(() => {
-  const songLyric = music.songLyric || { lrcAMData: [], yrcAMData: [] };
-  return createLyricsProcessor(songLyric, {
-    showYrc: setting.showYrc,
-    showRoma: setting.showRoma,
-    showTransl: setting.showTransl
-  })[0];
-});
 </script>
 
 <style lang="scss" scoped>
@@ -59,22 +87,27 @@ const currentLyrics = computed(() => {
   height: 100%;
   overflow: hidden;
   filter: drop-shadow(0px 4px 6px rgba(0, 0, 0, 0.2));
-  mask: linear-gradient(180deg,
-      hsla(0, 0%, 100%, 0) 0,
-      hsla(0, 0%, 100%, 0.6) 5%,
-      #fff 10%,
-      #fff 75%,
-      hsla(0, 0%, 100%, 0.6) 85%,
-      hsla(0, 0%, 100%, 0));
+  mask: linear-gradient(
+    180deg,
+    hsla(0, 0%, 100%, 0) 0,
+    hsla(0, 0%, 100%, 0.6) 5%,
+    #fff 10%,
+    #fff 75%,
+    hsla(0, 0%, 100%, 0.6) 85%,
+    hsla(0, 0%, 100%, 0)
+  );
   opacity: 1;
   transform: translateZ(0) scale(1);
   will-change: transform, opacity;
-  transition: transform 0.5s cubic-bezier(0.34, 1.56, 0.64, 1),
-              opacity 0.5s cubic-bezier(0.34, 1.56, 0.64, 1);
+  transition:
+    transform var(--duration-500) cubic-bezier(0.34, 1.56, 0.64, 1),
+    opacity var(--duration-500) cubic-bezier(0.34, 1.56, 0.64, 1);
 
   @media (max-width: 768px) {
-    padding: 0 16px;
-    height: 70vh;
+    height: 100%;
+    min-height: 0;
+    mask: none;
+    -webkit-mask: none;
   }
 
   &.loading {
@@ -83,22 +116,40 @@ const currentLyrics = computed(() => {
   }
 
   &.lyric-left {
-    :deep(.am-lyric) {
+    :deep(.amll-lyric-player) {
       text-align: left;
+    }
 
-      div {
-        transform-origin: left center;
-      }
+    :deep([class*="_lyricLine"]) {
+      transform-origin: left center;
     }
   }
 
   &.lyric-center {
-    :deep(.am-lyric) {
+    :deep(.amll-lyric-player) {
       text-align: center;
+    }
 
-      div {
-        transform-origin: center;
+    :deep([class*="_lyricLine"]) {
+      transform-origin: center;
+    }
+  }
+
+  .credit-author {
+    padding: 0.1em 0.3em;
+    border-radius: 0.25em;
+    color: inherit;
+    text-decoration: none;
+    transition: background-color 0.25s;
+
+    @media (hover: hover) {
+      &:hover {
+        background-color: var(--amll-lp-hover-bg-color, #fff1);
       }
+    }
+
+    &:active {
+      background-color: var(--amll-lp-hover-bg-color, #ffffff05);
     }
   }
 
@@ -110,22 +161,6 @@ const currentLyrics = computed(() => {
     top: 0;
     font-synthesis: none;
     text-rendering: optimizeLegibility;
-
-    @media (max-width: 768px) {
-      position: relative;
-      padding: 20px 0;
-    }
   }
-}
-
-.v-enter-active,
-.v-leave-active {
-  transition: opacity 0.3s ease, transform 0.5s cubic-bezier(0.34, 1.56, 0.64, 1);
-}
-
-.v-enter-from,
-.v-leave-to {
-  opacity: 0;
-  transform: scale(0.8);
 }
 </style>
